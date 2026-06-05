@@ -1,51 +1,39 @@
-# LED Gazebo Plugin
+# gz_led_plugin
 
-A Gazebo system plugin for simulating LEDs using visuals and lights. Define LED modes (blinking patterns, colors, intensity) in SDF and switch between them at runtime via a Gazebo Transport topic (bridgable with ROS 2).
-
-![LED Plugin Demo world](media/gazebo_led_plugin_demo.gif)
-_Demo from [led_plugin.sdf](examples/gazebo/led_plugin.sdf) — 2 robots and a tower lamp with different LED groups/modes._
-
-![Dance Party Demo](media/dance_party_party_mode.gif)
-_Demo from [dance_party.sdf](examples/gazebo/dance_party.sdf) — a disco light model for a dance party._
-
-> The Tom model is from [Sketchfab](https://sketchfab.com/3d-models/tom-multiversus-tom-and-jerry-4996154491b14356a8ebc40ab62179ab), animated with Mixamo/Blender. Also on [Gazebo Fuel](https://app.gazebosim.org/jasmeetsingh/fuel/models/Dancing%20Tom%20Cat).
+A Gazebo (Harmonic / `gz-sim8`) system plugin for simulating LEDs using visuals and lights.
+Define LED modes (blinking patterns, colors, intensity) in SDF and switch between them at
+runtime over a Gazebo Transport topic (bridgeable to ROS 2).
 
 ## Features
 
-- **Visual + Light LEDs**: Define LEDs using visuals, lights, or both
-- **Named modes**: Describe LED behaviors (idle, warning, emergency, etc.) with multi-step sequences
-- **Selective activation**: Modes can target specific LEDs via `<active_leds>` or all LEDs by default
-- **Always-on support**: Static LED states via `always_on="true"`
-- **Runtime mode switching**: Change modes via a Gazebo Transport topic (ROS 2 bridgable)
-- **Reset/Off**: Send `"reset"` or `"off"` to turn all LEDs to default state
-- **Case-insensitive**: Mode name matching is case-insensitive
+- **Visual + Light LEDs**: define LEDs using visuals, lights, or both
+- **Named modes**: multi-step sequences (idle, warning, emergency, …)
+- **Selective activation**: a mode targets specific LEDs via `<active_leds>`, or all by default
+- **Always-on support**: static LED states via `always_on="true"`
+- **Runtime mode switching** over a Gazebo Transport topic (ROS 2 bridgeable)
+- **Reset/Off**: send `"reset"` or `"off"` to return all LEDs to their default state
+- **Case-insensitive** mode-name matching
+- **Multi-instance safe**: LED names resolve relative to each model, so many identical models
+  each carrying the plugin light up independently
 
-## Installation
-
-**Requirements**: Gazebo Harmonic+, Ubuntu 24.04, `colcon`
+## Build
 
 ```bash
-cd your_workspace_dir
-git clone https://github.com/jasmeet0915/gz_sim_led_plugin.git src/gz_led_plugin
+cd your_workspace
 colcon build --packages-select gz_led_plugin
-source install/setup.bash
+source install/setup.bash   # env hook adds the plugin to GZ_SIM_SYSTEM_PLUGIN_PATH
 ```
 
-Run examples:
-```bash
-gz sim -v 4 src/gz_led_plugin/examples/gazebo/led_plugin.sdf
-# or
-gz sim -v 4 src/gz_led_plugin/examples/gazebo/dance_party.sdf
-```
+The build produces **`libgz_led_plugin.so`** — this is the `filename=` an SDF `<plugin>` tag must
+use. The env hook prepends the install `lib/` to `GZ_SIM_SYSTEM_PLUGIN_PATH` when the workspace is
+sourced, so Gazebo can find it.
 
 ## Usage
 
-### SDF Example
-
-From the [led_plugin.sdf](examples/gazebo/led_plugin.sdf) tower lamp model:
+### SDF example
 
 ```xml
-<plugin name="led" filename="libLedPlugin.so">
+<plugin name="led" filename="libgz_led_plugin.so">
   <led_group_name>tower_lamp</led_group_name>
 
   <led name="emergency_led">
@@ -102,31 +90,25 @@ From the [led_plugin.sdf](examples/gazebo/led_plugin.sdf) tower lamp model:
 </plugin>
 ```
 
-### SDF Reference
+### SDF reference
 
 | Element | Description |
 |---|---|
-| `<led_group_name>` | Namespace for the mode change topic. Defaults to `led_{model_name}` |
-| `<led name="...">` | Define an LED with `<visual_name>`, `<light_name>`, and optional `<default_state>` |
-| `<startup_mode>` | Mode to activate on startup. Defaults to first defined mode |
+| `<led_group_name>` | Namespace for the mode-change topic. Defaults to `led_{model_name}` |
+| `<led name="...">` | An LED with `<visual_name>`, `<light_name>`, and optional `<default_state>` |
+| `<startup_mode>` | Mode to activate on startup. Defaults to the first defined mode |
 | `<mode name="...">` | Named mode with optional `<active_leds>` and one or more `<step>` elements |
 | `<step>` | `always_on` (attr), `<color>`, `<intensity>`, `<on_time>` (seconds) |
 
-### Changing Modes at Runtime
+### Changing modes at runtime
 
-**Gazebo CLI** (publish to topic):
+**Gazebo CLI** — publish the mode name to `/<led_group_name>/change_led_mode`:
 ```bash
 gz topic -t /tower_lamp/change_led_mode -m gz.msgs.StringMsg -p "data: 'emergency'"
+gz topic -t /tower_lamp/change_led_mode -m gz.msgs.StringMsg -p "data: 'off'"   # reset
 ```
 
-**Reset/turn off LEDs**:
-```bash
-gz topic -t /tower_lamp/change_led_mode -m gz.msgs.StringMsg -p "data: 'off'"
-```
-
-**ROS 2** (via `ros_gz_bridge`):
-
-Bridge the topic (see [example launch file](examples/ros/launch/example_led_robot.launch.py)):
+**ROS 2** — bridge the topic, then publish a `std_msgs/String`:
 ```python
 Node(
     package='ros_gz_bridge',
@@ -134,54 +116,29 @@ Node(
     arguments=['/led_robot/change_led_mode@std_msgs/msg/String]gz.msgs.StringMsg'],
 )
 ```
-
-Then publish from ROS 2:
 ```bash
 ros2 topic pub --once /led_robot/change_led_mode std_msgs/msg/String "{data: 'emergency'}"
 ```
 
 ## Using with URDF
 
-Two things to keep in mind when using this plugin with URDF:
-
-### 1. Preserve fixed joints with `<preserveFixedJoint>`
-
-URDF-to-SDF conversion merges links connected by fixed joints into a single link by default. Add this for your fixed joint you want to preserve:
-
+**Preserve fixed joints** — URDF→SDF merges fixed-joint links by default; keep the joint with:
 ```xml
 <gazebo reference="top_to_front_led_joint">
   <preserveFixedJoint>true</preserveFixedJoint>
 </gazebo>
 ```
 
-### 2. Visual/collision name suffix from URDF→SDF conversion
-
-The URDF→SDF conversion appends `_visual` and `_collision` suffixes to visual and collision names. So if your URDF visual is named `back_led_visual`, the SDF name becomes `back_led_visual_visual`. Account for this in the plugin config:
-
+**Name suffix** — URDF→SDF appends `_visual` / `_collision`, so a URDF visual `back_led_visual`
+becomes `back_led_visual_visual` in SDF. Account for it in `<visual_name>`:
 ```xml
-<!-- URDF has: <visual name="back_led_visual"> -->
-<!-- SDF converts to: back_led_visual_visual -->
+<!-- URDF: <visual name="back_led_visual"> -->
 <led name="back_led">
   <visual_name>back_led::back_led_visual_visual</visual_name>
 </led>
 ```
 
->**Note:** An issue is up for this over at the [sdformat](https://github.com/gazebosim/sdformat/issues/333#issuecomment-4127304040) repo.
+## Credits & License
 
-See the [ROS example URDF](examples/ros/urdf/led_robot.urdf.xacro) and its [gazebo xacro](examples/ros/urdf/led_robot.gazebo.xacro) for a complete working example.
-
-## Blog Posts
-
-For an in-depth guide on this plugin and Gazebo system plugins in general:
-
-- [Beginner Gazebo System Plugin Guide - Part 1](https://jasmeetsingh.io/blogs/beginner-gazebo-system-plugin-guide-1/)
-- [Beginner Gazebo System Plugin Guide - Part 2](https://jasmeetsingh.io/blogs/beginner-gazebo-system-plugin-guide-2/)
-
-## License
-
-Apache License 2.0 — see [LICENSE](LICENSE).
-
-## Author
-
-Jasmeet Singh — jasmeet0915@gmail.com
-# bb_led_plugin
+Apache-2.0 — see [LICENSE](LICENSE). Original work by **Jasmeet Singh**
+(jasmeet0915@gmail.com), [gz_sim_led_plugin](https://github.com/jasmeet0915/gz_sim_led_plugin).
