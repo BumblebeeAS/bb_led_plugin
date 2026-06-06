@@ -51,6 +51,12 @@ using namespace sim;
 using namespace systems;
 using namespace std::chrono_literals;
 
+namespace {
+/// \brief How long to hold the black "off" frame on a colour change before
+/// applying the new colour.
+constexpr std::chrono::duration<double> kOffTransition{0.05};
+}  // namespace
+
 /// \brief Struct to define a step in the LED Mode Sequence
 struct LedModeStep
 {
@@ -336,6 +342,17 @@ class gz::sim::systems::LedPluginPrivate
   /// When true, LEDs stay reset until a new mode is explicitly requested.
   public: bool ledsOff{false};
 
+  /// \brief A colour change has been requested but we are first holding a
+  /// black "off" frame so the renderer repaints. Once the
+  /// transition elapses, pendingLedMode is activated.
+  public: bool hasPendingMode{false};
+
+  /// \brief The mode to activate once the off-transition completes.
+  public: LedMode pendingLedMode;
+
+  /// \brief Sim time at which the off-transition ends.
+  public: std::chrono::duration<double> offTransitionEnd{0s};
+
   /// \brief Startup LED Mode to use
   public: LedMode startupLedMode;
 
@@ -543,10 +560,27 @@ void LedPlugin::PreUpdate(
     this->dataPtr->ledsReady = true;
   }
 
-  // If LEDs are in the off/reset state, keep them reset and skip mode execution
+  // If LEDs are in the off/reset state, keep them showing black. When a colour
+  // change is pending, this is the deliberate "off" frame that lets the
+  // renderer repaint to black; once it has been held for kOffTransition we
+  // activate the staged mode. The subsequent black -> colour transition then
+  // repaints correctly (a direct colour -> colour swap would not).
   if (this->dataPtr->ledsOff)
   {
-    return;
+    if (this->dataPtr->hasPendingMode &&
+        this->dataPtr->currentSimTime >= this->dataPtr->offTransitionEnd)
+    {
+      this->dataPtr->currentLedMode = this->dataPtr->pendingLedMode;
+      this->dataPtr->currentModeStepIdx = 0;
+      this->dataPtr->cycleStartTime = std::chrono::duration<double>::zero();
+      this->dataPtr->hasPendingMode = false;
+      this->dataPtr->ledsOff = false;
+      // Fall through: the visual is currently black, now apply the new colour.
+    }
+    else
+    {
+      return;
+    }
   }
 
   // Set the current step from the current LED Mode
@@ -809,6 +843,7 @@ void LedPluginPrivate::OnLedModeChange(const msgs::StringMsg &_msg)
     gzmsg << "[LED PLUGIN] [ON MODE CHANGE] Turning off LEDs (reset/off requested)" << std::endl;
     this->ledsOff = true;
     this->ledsReady = false;
+    this->hasPendingMode = false;  // an explicit off cancels any staged colour
     return;
   }
 
@@ -830,19 +865,34 @@ void LedPluginPrivate::OnLedModeChange(const msgs::StringMsg &_msg)
     return;
   }
 
+  // Ignore a request for the mode we're already actively showing. The driver
+  // re-asserts the same mode (to defeat the gz subscribe race) and toggles
+  // steady_<colour>/off to flash; re-staging the colour we already show would
+  // needlessly flicker it through black. When we're off or mid-transition we
+  // fall through so the request still takes effect.
+  if (!this->ledsOff && !this->hasPendingMode &&
+      this->currentLedMode.name == ledModeIter->name)
+  {
+    return;
+  }
+
   gzmsg << "[LED PLUGIN] [ON MODE CHANGE] Changing led mode from: "
         << this->currentLedMode.name << " to: " << ledModeIter->name << std::endl;
 
-  this->currentLedMode = *(ledModeIter);
-  this->currentModeStepIdx = 0;
-  this->cycleStartTime = std::chrono::duration<double>::zero();
-  this->ledsOff = false;
-  gzmsg << "[LED PLUGIN] [ON MODE CHANGE] Current led mode set to: "
-        << this->currentLedMode.name << std::endl;
-
-  // Setting LEDs as not ready as we want them to be reset after a mode change
-  // This is done because we cannot directly reset the LEDs from here as ECM is required
-  this->ledsReady = false;
+  // Stage the new mode behind a short black "off" frame instead of applying it
+  // directly. This gz build only re-renders a runtime emissive change when it
+  // passes through black: a direct colour->colour swap (or ResetLEDs + colour
+  // committed in the same tick) is dropped by the renderer and the bulb keeps
+  // its old colour. So force every colour change through the proven
+  // colour -> off -> new-colour path: show black for kOffTransition, then
+  // PreUpdate activates the staged mode.
+  this->pendingLedMode = *(ledModeIter);
+  this->hasPendingMode = true;
+  this->ledsOff = true;       // hold black during the transition
+  this->ledsReady = false;    // forces ResetLEDs (black) on next PreUpdate
+  this->offTransitionEnd = this->currentSimTime + kOffTransition;
+  gzmsg << "[LED PLUGIN] [ON MODE CHANGE] Staged mode: "
+        << this->pendingLedMode.name << " behind off-transition" << std::endl;
 }
 
 GZ_ADD_PLUGIN(LedPlugin,
